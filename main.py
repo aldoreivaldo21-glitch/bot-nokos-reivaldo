@@ -542,45 +542,32 @@ async def send_premium_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     total_orders, active_orders = db_bot_stats()
     maintenance = "\n⚠️ <b>MAINTENANCE AKTIF</b>" if get_setting('maintenance') == 'on' else ""
     
-    def fmt_num(n):
-        try: return f"{int(n):,}".replace(",", ".")
-        except: return str(n)
-
     # --- DESAIN TEKS MENGGUNAKAN BLOCKQUOTE (GAYA MLO) ---
-    # Menggunakan tag <code> untuk merapikan alignment agar seperti tabel
     teks = (
         f"✨ <b>REIVALDO NOKOS</b> ✨{maintenance}\n"
         f"<i>Layanan OTP Tercepat & Teraman</i>\n\n"
         
-        f"<blockquote>"
-        f"👤 <b>Nama</b>           : <code>{user}</code>\n"
-        f"👑 <b>Level</b>          : <code>ADMIN PRO</code>\n"
-        f"⏱️ <b>Aktif s/d</b>      : <code>Unlimited</code>\n"
-        f"📅 <b>Kuota Hari Ini</b> : <code>Unlimited</code>\n"
-        f"📦 <b>Batch Maksimal</b> : <code>{MAX_BULK} nomor</code>\n"
-        f"⚙️ <b>Metode</b>         : <code>Auto API</code>"
-        f"</blockquote>\n\n"
+        f"<blockquote>👤 <b>Profil Anda</b>\n"
+        f"├ Halo, <b>{user}</b> [👑 ADMIN]\n"
+        f"├ Saldo : <b>Rp {format_rupiah(saldo) if saldo >= 0 else '-'}</b>\n"
+        f"└ Status : <b>Aktif</b></blockquote>\n"
         
-        f"<blockquote>"
-        f"📊 <b>Statistik Kamu</b>       | 🌐 <b>Statistik Global</b>\n"
-        f"✨ Terkirim : <code>{fmt_num(total_orders)}</code>       | 👥 Pengguna : <code>61.074</code>\n"
-        f"✅ Sukses   : <code>{fmt_num(total_orders)}</code>       | 🔑 Total Fix : <code>14.9M</code>\n"
-        f"❌ Gagal    : <code>0</code>              | 📩 Sender    : <code>Unlimited</code>\n"
-        f"📈 Persentase: <code>100%</code>           | 🌐 Persentase: <code>99.5%</code>"
-        f"</blockquote>\n\n"
+        f"<blockquote>📊 <b>Statistik Sistem</b>\n"
+        f"├ Total Order : <b>{total_orders}</b>\n"
+        f"├ Order Aktif : <b>{active_orders}</b>\n"
+        f"└ Kecepatan OTP : <b>⚡ 2 Detik</b></blockquote>\n\n"
         
-        f"💰 <b>Saldo Anda:</b> <b>Rp {format_rupiah(saldo) if saldo >= 0 else '-'}</b>\n"
         f"💬 <i>Silakan gunakan tombol di bawah ini:</i>"
     )
     
-    # --- TOMBOL INLINE (Warna mirip gambar) ---
+    # --- TOMBOL INLINE (Di dalam chat) ---
     inline_kb = [
-        [InlineKeyboardButton("🟢 Beli Nomor", callback_data='menu_beli'), 
-         InlineKeyboardButton("🔵 Beli Bulk", callback_data='menu_bulk')],
-        [InlineKeyboardButton("🔵 Order Aktif", callback_data='cek_order_aktif'),
-         InlineKeyboardButton("🔵 Riwayat", callback_data='cek_riwayat')],
-        [InlineKeyboardButton("🟢 Cek Saldo", callback_data='cek_saldo'),
-         InlineKeyboardButton("🔴 Bantuan", callback_data='cek_bantuan')]
+        [InlineKeyboardButton("🛒 Beli Nomor", callback_data='menu_beli'), 
+         InlineKeyboardButton("📦 Beli Bulk", callback_data='menu_bulk')],
+        [InlineKeyboardButton("📦 Order Aktif", callback_data='cek_order_aktif'),
+         InlineKeyboardButton("💰 Cek Saldo", callback_data='cek_saldo')],
+        [InlineKeyboardButton("📜 Riwayat", callback_data='cek_riwayat'),
+         InlineKeyboardButton("ℹ️ Bantuan", callback_data='cek_bantuan')]
     ]
     
     if update.message:
@@ -688,10 +675,8 @@ async def msg_aktif(update, context):
         ).fetchall()
         conn.close()
 
-        chat_id = update.effective_chat.id
-        
         if not db_orders:
-            return await send_temp_msg(context, chat_id, "📭 Tidak ada order aktif di database.")
+            return await send_temp_msg(context, update.effective_chat.id, "📭 Tidak ada order aktif di database.")
 
         api_orders, err = await get_active_orders()
         
@@ -699,12 +684,7 @@ async def msg_aktif(update, context):
             kb = [[InlineKeyboardButton(f"❌ Batalkan {format_phone(phone)}", callback_data=f"cancel_{oid}")] for oid, phone in db_orders[:15]]
             kb.append([InlineKeyboardButton("🗑️ Batalkan Semua", callback_data='cancel_all_active')])
             kb.append([InlineKeyboardButton("🔙 Tutup", callback_data='menu_utama')])
-            
-            # FIXED BUG: Handle update.message atau update.callback_query
-            if update.message:
-                return await update.message.reply_text("⚠️ <b>Gagal sinkronisasi API. Menampilkan data lokal:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
-            elif update.callback_query:
-                return await update.callback_query.message.reply_text("⚠️ <b>Gagal sinkronisasi API. Menampilkan data lokal:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+            return await update.message.reply_text("⚠️ <b>Gagal sinkronisasi API. Menampilkan data lokal:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
         api_active_ids = {str(o.get('id')) for o in api_orders} if api_orders else set()
         
@@ -722,7 +702,7 @@ async def msg_aktif(update, context):
                     db_update_order(oid, "EXPIRED")
 
         if not valid_orders:
-            return await send_temp_msg(context, chat_id, "📭 Tidak ada order aktif. (Database telah disinkronkan)")
+            return await send_temp_msg(context, update.effective_chat.id, "📭 Tidak ada order aktif. (Database telah disinkronkan)")
 
         kb = []
         for oid, phone in valid_orders[:15]:
@@ -732,13 +712,7 @@ async def msg_aktif(update, context):
         kb.append([InlineKeyboardButton("🔙 Tutup", callback_data='menu_utama')])
         
         teks = "<blockquote>📦 <b>DAFTAR ORDER AKTIF</b>\n\nKlik tombol di bawah untuk membatalkan:</blockquote>"
-        
-        # FIXED BUG: Handle update.message atau update.callback_query
-        if update.message:
-            await update.message.reply_text(teks, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
-        elif update.callback_query:
-            await update.callback_query.message.reply_text(teks, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
-            
+        await update.message.reply_text(teks, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
     except Exception as e:
         print(traceback.format_exc())
         await send_temp_msg(context, update.effective_chat.id, "⚠️ Error sistem.")
@@ -750,12 +724,7 @@ async def msg_bantuan(update, context):
                 f"Gunakan tombol di bawah layar.\n"
                 f"Auto-refund dalam {TIMEOUT_MINUTES} menit jika OTP tidak masuk.\n\n"
                 f"🆔 ID Telegram Anda: <code>{update.effective_user.id}</code></blockquote>")
-                
-        # FIXED BUG: Handle update.message atau update.callback_query
-        if update.message:
-            await update.message.reply_text(teks, parse_mode='HTML')
-        elif update.callback_query:
-            await update.callback_query.message.reply_text(teks, parse_mode='HTML')
+        await update.message.reply_text(teks, parse_mode='HTML')
     except: pass
 
 async def msg_unknown(update, context):
