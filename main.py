@@ -229,7 +229,8 @@ def translate_error(err_msg):
     if "cancel_too_early" in e: return "⏳ Tunggu 2 menit sebelum batal."
     if "cannot cancel order" in e: return "⚠️ Order sudah OTP/selesai."
     if "timeout" in e: return "🌐 Koneksi timeout."
-    return f"⚠️ {err_msg[:100]}"
+    # FIX: html.escape mencegah bot crash jika API mengirim karakter < atau >
+    return f"⚠️ {html.escape(str(err_msg))[:100]}"
 
 async def get_balance():
     data = await http_get(f"{BASE_URL}/balance")
@@ -272,8 +273,14 @@ async def beli_nomor_api(product_id, user_id, price):
         return None, f"❌ Saldo tidak cukup (Butuh: Rp {format_rupiah(price)})."
     data = await http_post(f"{BASE_URL}/orders/create", {"product_id": product_id})
     if "error" in data: return None, translate_error(data["error"])
+    
     if data.get("success"):
-        od = data["data"]["orders"][0]
+        # FIX: Mencegah IndexError jika API mengembalikan list kosong
+        orders = data.get("data", {}).get("orders", [])
+        if not orders:
+            return None, "⚠️ Gagal membeli (Order kosong dari server)."
+            
+        od = orders[0]
         oid = str(od["id"]); nomor = od.get("phone_number")
         if not nomor:
             detail = await http_get(f"{BASE_URL}/orders/{oid}")
@@ -377,7 +384,6 @@ async def auto_poll_otp(chat_id, context, order_id, nomor_display, pid, price):
 
         if otp:
             db_update_order(order_id, "OTP_RECEIVED", otp)
-            # TAMPILAN OTP LUXURY
             teks = (f"<blockquote>🔑 <b>OTP DITERIMA</b>\n\n"
                     f"📱 Nomor : <code>{nomor_display}</code>\n"
                     f"💬 Kode OTP : <code>{otp}</code></blockquote>\n\n"
@@ -411,7 +417,6 @@ async def auto_poll_otp(chat_id, context, order_id, nomor_display, pid, price):
                     [InlineKeyboardButton("🔄 Ganti Nomor", callback_data=f"replace_{order_id}_{pid}_{price}")],
                     [InlineKeyboardButton("❌ Batalkan", callback_data=f"cancel_{order_id}")]
                 ]
-                # TAMPILAN MENUNGGU LUXURY
                 teks_wait = (f"<blockquote>⏳ <b>MENUNGGU SMS...</b>\n\n"
                              f"📱 Nomor : <code>{nomor_display}</code>\n"
                              f"⏱️ Sisa Waktu : <b>{format_countdown(remaining)}</b></blockquote>")
@@ -431,6 +436,7 @@ async def auto_poll_otp(chat_id, context, order_id, nomor_display, pid, price):
                              f"⏱️ Sisa Waktu : <b>{format_countdown(remaining)}</b></blockquote>")
                 await context.bot.edit_message_text(chat_id=chat_id, message_id=msg_id,
                     text=teks_wait, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+            except BadRequest: pass # FIX: Mengabaikan error "Message is not modified"
             except: pass
 
     await batal_order_api(order_id)
@@ -444,7 +450,6 @@ async def auto_poll_otp(chat_id, context, order_id, nomor_display, pid, price):
 # ==========================================
 def build_bulk_summary(ordered_list, received_set, price_per_unit, remaining_seconds):
     total = len(ordered_list)
-    # TAMPILAN BULK LUXURY
     header = (f"<blockquote>🛒 <b>BULK ORDER ({total} Nomor)</b>\n\n"
               f"📊 Progress : <b>{len(received_set)}/{total}</b>\n"
               f"⏱️ Sisa Waktu : <b>{format_countdown(remaining_seconds)}</b>\n"
@@ -485,6 +490,7 @@ async def bulk_monitor_task(context, chat_id, user_id, batch_id, ordered_list, p
                                                 callback_data=f"replaceall_{pid}_{price_per_unit}")])
             await context.bot.edit_message_text(chat_id=chat_id, message_id=summary_msg_id,
                 text=teks, parse_mode='HTML', reply_markup=InlineKeyboardMarkup(kb) if kb else None)
+        except BadRequest: pass # FIX: Mencegah spam error jika teks sama
         except: pass
 
     try:
@@ -537,12 +543,10 @@ async def send_premium_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id): return
     user = html.escape(update.effective_user.first_name or "Bos")
     
-    # Ambil data dinamis
     _, saldo = await cek_saldo_api()
     total_orders, active_orders = db_bot_stats()
     maintenance = "\n⚠️ <b>MAINTENANCE AKTIF</b>" if get_setting('maintenance') == 'on' else ""
     
-    # --- DESAIN TEKS MENGGUNAKAN BLOCKQUOTE (GAYA MLO) ---
     teks = (
         f"✨ <b>REIVALDO NOKOS</b> ✨{maintenance}\n"
         f"<i>Layanan OTP Tercepat & Teraman</i>\n\n"
@@ -560,7 +564,6 @@ async def send_premium_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"💬 <i>Silakan gunakan tombol di bawah ini:</i>"
     )
     
-    # --- TOMBOL INLINE (Di dalam chat) ---
     inline_kb = [
         [InlineKeyboardButton("🛒 Beli Nomor", callback_data='menu_beli'), 
          InlineKeyboardButton("📦 Beli Bulk", callback_data='menu_bulk')],
@@ -582,6 +585,10 @@ async def send_premium_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def send_beli_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     products, err = await get_gojek_products()
     if err: return await send_temp_msg(context, update.effective_chat.id, f"❌ {err}")
+    
+    if not products:
+        return await send_temp_msg(context, update.effective_chat.id, "❌ Produk sedang kosong.")
+        
     keyboard = []; seen = set()
     for p in products:
         harga = p.get('price', '?'); pid = p.get('id'); stok = p.get('available', 0)
@@ -605,6 +612,10 @@ async def send_beli_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def send_bulk_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     products, err = await get_gojek_products()
     if err: return await send_temp_msg(context, update.effective_chat.id, f"❌ {err}")
+    
+    if not products:
+        return await send_temp_msg(context, update.effective_chat.id, "❌ Produk sedang kosong.")
+        
     keyboard = []; seen = set()
     for p in products:
         harga = p.get('price', '?'); pid = p.get('id'); stok = p.get('available', 0)
@@ -650,7 +661,6 @@ async def msg_riwayat(update, context):
         rows = db_get_history(update.effective_user.id, 15)
         if not rows: return await send_temp_msg(context, update.effective_chat.id, "Belum ada transaksi.")
         
-        # TAMPILAN RIWAYAT LUXURY
         teks = "<blockquote>📜 <b>15 TRANSAKSI TERAKHIR</b>\n\n"
         for oid, phone, status, otp, created in rows:
             emoji = "✅" if status == "COMPLETED" else ("🔑" if otp else ("❌" if status == "CANCELLED" else "⏳"))
@@ -675,8 +685,10 @@ async def msg_aktif(update, context):
         ).fetchall()
         conn.close()
 
+        chat_id = update.effective_chat.id
+        
         if not db_orders:
-            return await send_temp_msg(context, update.effective_chat.id, "📭 Tidak ada order aktif di database.")
+            return await send_temp_msg(context, chat_id, "📭 Tidak ada order aktif di database.")
 
         api_orders, err = await get_active_orders()
         
@@ -684,7 +696,11 @@ async def msg_aktif(update, context):
             kb = [[InlineKeyboardButton(f"❌ Batalkan {format_phone(phone)}", callback_data=f"cancel_{oid}")] for oid, phone in db_orders[:15]]
             kb.append([InlineKeyboardButton("🗑️ Batalkan Semua", callback_data='cancel_all_active')])
             kb.append([InlineKeyboardButton("🔙 Tutup", callback_data='menu_utama')])
-            return await update.message.reply_text("⚠️ <b>Gagal sinkronisasi API. Menampilkan data lokal:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+            
+            if update.message:
+                return await update.message.reply_text("⚠️ <b>Gagal sinkronisasi API. Menampilkan data lokal:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+            elif update.callback_query:
+                return await update.callback_query.message.reply_text("⚠️ <b>Gagal sinkronisasi API. Menampilkan data lokal:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
         api_active_ids = {str(o.get('id')) for o in api_orders} if api_orders else set()
         
@@ -702,7 +718,7 @@ async def msg_aktif(update, context):
                     db_update_order(oid, "EXPIRED")
 
         if not valid_orders:
-            return await send_temp_msg(context, update.effective_chat.id, "📭 Tidak ada order aktif. (Database telah disinkronkan)")
+            return await send_temp_msg(context, chat_id, "📭 Tidak ada order aktif. (Database telah disinkronkan)")
 
         kb = []
         for oid, phone in valid_orders[:15]:
@@ -712,7 +728,12 @@ async def msg_aktif(update, context):
         kb.append([InlineKeyboardButton("🔙 Tutup", callback_data='menu_utama')])
         
         teks = "<blockquote>📦 <b>DAFTAR ORDER AKTIF</b>\n\nKlik tombol di bawah untuk membatalkan:</blockquote>"
-        await update.message.reply_text(teks, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+        
+        if update.message:
+            await update.message.reply_text(teks, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+        elif update.callback_query:
+            await update.callback_query.message.reply_text(teks, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+            
     except Exception as e:
         print(traceback.format_exc())
         await send_temp_msg(context, update.effective_chat.id, "⚠️ Error sistem.")
@@ -724,7 +745,11 @@ async def msg_bantuan(update, context):
                 f"Gunakan tombol di bawah layar.\n"
                 f"Auto-refund dalam {TIMEOUT_MINUTES} menit jika OTP tidak masuk.\n\n"
                 f"🆔 ID Telegram Anda: <code>{update.effective_user.id}</code></blockquote>")
-        await update.message.reply_text(teks, parse_mode='HTML')
+                
+        if update.message:
+            await update.message.reply_text(teks, parse_mode='HTML')
+        elif update.callback_query:
+            await update.callback_query.message.reply_text(teks, parse_mode='HTML')
     except: pass
 
 async def msg_unknown(update, context):
@@ -768,7 +793,6 @@ async def cmd_admin(update, context):
     hours, rem = divmod(uptime, 3600)
     minutes, seconds = divmod(rem, 60)
     
-    # TAMPILAN ADMIN PANEL LUXURY
     teks = (f"👑 <b>PANEL ADMINISTRATOR</b> 👑\n"
             f"<i>Pusat kendali sistem</i>\n\n"
             f"<blockquote>📊 <b>Status Sistem</b>\n"
@@ -820,7 +844,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif data == 'menu_bulk':
             await send_bulk_menu(update, context)
             
-        # --- HANDLER UNTUK TOMBOL INLINE BARU ---
         elif data == 'cek_saldo':
             teks, _ = await cek_saldo_api()
             await query.answer("Memuat saldo...", show_alert=False)
@@ -869,8 +892,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode='HTML')
 
         elif data.startswith('bulkprice_'):
-            pid = int(data.replace('bulkprice_', '', 1).split('_')[0])
-            harga = int(data.replace('bulkprice_', '', 1).split('_')[1])
+            # FIX: Proteksi Value/Index Error
+            try:
+                pid = int(data.replace('bulkprice_', '', 1).split('_')[0])
+                harga = int(data.replace('bulkprice_', '', 1).split('_')[1])
+            except (ValueError, IndexError):
+                return await query.answer("❌ Format data tidak valid.", show_alert=True)
+                
             _, saldo = await cek_saldo_api()
             teks = (f"<blockquote>📦 <b>BELI BANYAK — Rp {format_rupiah(harga)}</b>\n\n"
                     f"💰 Saldo Anda: <b>Rp {format_rupiah(saldo) if saldo >= 0 else '?'}</b></blockquote>\n\n"
@@ -889,10 +917,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(teks, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
         elif data.startswith('bulkqty_'):
-            body = data.replace('bulkqty_', '', 1)
-            parts = body.split('_')
-            if len(parts) != 3: return await query.answer("Data error.", show_alert=True)
-            pid, harga, qty = int(parts[0]), int(parts[1]), int(parts[2])
+            # FIX: Proteksi Value/Index Error
+            try:
+                body = data.replace('bulkqty_', '', 1)
+                parts = body.split('_')
+                if len(parts) != 3: raise ValueError
+                pid, harga, qty = int(parts[0]), int(parts[1]), int(parts[2])
+            except (ValueError, IndexError):
+                return await query.answer("❌ Format data tidak valid.", show_alert=True)
+
             try: await query.message.delete()
             except: pass
             temp = await context.bot.send_message(query.message.chat_id,
@@ -916,10 +949,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except: pass
 
         elif data.startswith('buy_'):
-            body = data.replace('buy_', '', 1)
-            parts = body.split('_')
-            if len(parts) < 2: return await query.answer("Data error.", show_alert=True)
-            pid, harga = int(parts[0]), int(parts[1])
+            # FIX: Proteksi Value/Index Error
+            try:
+                body = data.replace('buy_', '', 1)
+                parts = body.split('_')
+                if len(parts) < 2: raise ValueError
+                pid, harga = int(parts[0]), int(parts[1])
+            except (ValueError, IndexError):
+                return await query.answer("❌ Format data tidak valid.", show_alert=True)
+
             try: await query.message.delete()
             except: pass
             temp = await context.bot.send_message(query.message.chat_id, "<blockquote>⏳ <b>MEMPROSES...</b>\n\nSedang membeli nomor...</blockquote>", parse_mode='HTML')
@@ -934,10 +972,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await send_temp_msg(context, query.message.chat_id, f"❌ {nomor_raw}")
 
         elif data.startswith('replaceall_'):
-            body = data.replace('replaceall_', '', 1)
-            parts = body.split('_')
-            if len(parts) < 2: return await query.answer("Data error.", show_alert=True)
-            pid, harga = int(parts[0]), int(parts[1])
+            # FIX: Proteksi Value/Index Error
+            try:
+                body = data.replace('replaceall_', '', 1)
+                parts = body.split('_')
+                if len(parts) < 2: raise ValueError
+                pid, harga = int(parts[0]), int(parts[1])
+            except (ValueError, IndexError):
+                return await query.answer("❌ Format data tidak valid.", show_alert=True)
+
             chat_id = query.message.chat_id
             if user_id not in active_bulk_data or not active_bulk_data[user_id]["pending"]:
                 return await query.answer("❌ Tidak ada nomor.", show_alert=True)
@@ -963,10 +1006,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await send_temp_msg(context, chat_id, f"❌ Gagal beli pengganti: {err}")
 
         elif data.startswith('replace_'):
-            body = data.replace('replace_', '', 1)
-            parts = body.rsplit('_', 2)
-            if len(parts) < 3: return await query.answer("Data error.", show_alert=True)
-            old_oid, pid, harga = parts[0], int(parts[1]), int(parts[2])
+            # FIX: Proteksi Value/Index Error
+            try:
+                body = data.replace('replace_', '', 1)
+                parts = body.rsplit('_', 2)
+                if len(parts) < 3: raise ValueError
+                old_oid, pid, harga = parts[0], int(parts[1]), int(parts[2])
+            except (ValueError, IndexError):
+                return await query.answer("❌ Format data tidak valid.", show_alert=True)
+
             await query.answer("🔄 Ganti nomor...")
             res, msg = await batal_order_api(old_oid)
             if not res: return await query.answer(f"❌ Gagal: {str(msg)[:30]}", show_alert=True)
